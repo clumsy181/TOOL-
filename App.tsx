@@ -1,22 +1,15 @@
-
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { GENRES, WRITING_STYLES, ZaloIcon } from './constants';
-import { Annotations, TitlesAndHashtags } from './types';
+import { Annotations, TitlesAndHashtags, StoryGenerationResult } from './types';
 import * as geminiService from './services/geminiService';
 
 import Header from './components/Header';
 import Card from './components/Card';
 import Loader from './components/Loader';
 import Feedback from './components/Feedback';
-import { CheckCircleIcon, XCircleIcon } from './components/Icons';
-
-type ApiKeyStatus = 'idle' | 'verifying' | 'valid' | 'invalid';
+import TemplateModal from './components/TemplateModal';
 
 const App: React.FC = () => {
-    const [apiKey, setApiKey] = useState('');
-    const [apiKeyStatus, setApiKeyStatus] = useState<ApiKeyStatus>('idle');
-    const [apiKeyError, setApiKeyError] = useState<string | null>(null);
-    
     const [storyIdea, setStoryIdea] = useState('');
     const [genres, setGenres] = useState<string[]>([]);
     const [style, setStyle] = useState(WRITING_STYLES[0]);
@@ -26,12 +19,14 @@ const App: React.FC = () => {
     const [characterProfile, setCharacterProfile] = useState('');
     const [generatedStory, setGeneratedStory] = useState('');
     const [annotations, setAnnotations] = useState<Annotations | null>(null);
+    const [continuedStories, setContinuedStories] = useState<StoryGenerationResult[]>([]);
     const [titlesAndHashtags, setTitlesAndHashtags] = useState<TitlesAndHashtags | null>(null);
     const [isCopied, setIsCopied] = useState(false);
 
     const [isLoadingProfile, setIsLoadingProfile] = useState(false);
     const [isLoadingStory, setIsLoadingStory] = useState(false);
     const [isLoadingRewrite, setIsLoadingRewrite] = useState(false);
+    const [isLoadingContinue, setIsLoadingContinue] = useState(false);
     const [isLoadingParagraph, setIsLoadingParagraph] = useState(false);
     const [isLoadingTitles, setIsLoadingTitles] = useState(false);
     const [isLoadingAiCharacter, setIsLoadingAiCharacter] = useState(false);
@@ -42,17 +37,12 @@ const App: React.FC = () => {
     const [error, setError] = useState<string | null>(null);
     const [selectedText, setSelectedText] = useState('');
 
+    const [isTemplateModalOpen, setIsTemplateModalOpen] = useState(false);
+
     const storyOutputRef = useRef<HTMLTextAreaElement>(null);
 
-    // Effect to load API key and session data from localStorage on initial render
+    // Effect to load session data from localStorage on initial render
     useEffect(() => {
-        // Load API Key
-        const savedApiKey = localStorage.getItem('geminiApiKey');
-        if (savedApiKey) {
-            setApiKey(savedApiKey);
-            setApiKeyStatus('valid');
-        }
-
         // Load session data
         const savedSession = localStorage.getItem('truyenProSession');
         if (savedSession) {
@@ -64,6 +54,9 @@ const App: React.FC = () => {
                 setWordCount(sessionData.wordCount || '1000');
                 setCharacterDescription(sessionData.characterDescription || '');
                 setCharacterBio(sessionData.characterBio || '');
+                setGeneratedStory(sessionData.generatedStory || '');
+                setAnnotations(sessionData.annotations || null);
+                setContinuedStories(sessionData.continuedStories || []);
             } catch (e) {
                 console.error('Failed to load session from localStorage', e);
                 localStorage.removeItem('truyenProSession'); // Clear corrupted data
@@ -80,9 +73,12 @@ const App: React.FC = () => {
             wordCount,
             characterDescription,
             characterBio,
+            generatedStory,
+            annotations,
+            continuedStories,
         };
         localStorage.setItem('truyenProSession', JSON.stringify(sessionData));
-    }, [storyIdea, genres, style, wordCount, characterDescription, characterBio]);
+    }, [storyIdea, genres, style, wordCount, characterDescription, characterBio, generatedStory, annotations, continuedStories]);
     
     const handleGenreToggle = (genre: string) => {
         setGenres(prev => 
@@ -90,21 +86,6 @@ const App: React.FC = () => {
                 ? prev.filter(g => g !== genre)
                 : [...prev, genre]
         );
-    };
-
-    const handleVerifyApiKey = async () => {
-        setApiKeyStatus('verifying');
-        setApiKeyError(null);
-        
-        const result = await geminiService.verifyApiKey(apiKey);
-        if (result.success) {
-            setApiKeyStatus('valid');
-            localStorage.setItem('geminiApiKey', apiKey);
-        } else {
-            setApiKeyStatus('invalid');
-            setApiKeyError(result.error || "Đã xảy ra lỗi không xác định.");
-            localStorage.removeItem('geminiApiKey');
-        }
     };
 
     const handleReset = () => {
@@ -117,6 +98,7 @@ const App: React.FC = () => {
         setCharacterProfile('');
         setGeneratedStory('');
         setAnnotations(null);
+        setContinuedStories([]);
         setTitlesAndHashtags(null);
         setError(null);
         setSelectedText('');
@@ -126,11 +108,12 @@ const App: React.FC = () => {
     };
     
     const handleDownloadStory = useCallback(() => {
-        if (!generatedStory) {
+        const fullStory = [generatedStory, ...continuedStories.map(cs => cs.story)].join('\n\n---\n\n');
+        if (!fullStory) {
             alert('Chưa có tác phẩm để tải xuống.');
             return;
         }
-        const blob = new Blob([generatedStory], { type: 'text/plain;charset=utf-8' });
+        const blob = new Blob([fullStory], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
@@ -140,24 +123,19 @@ const App: React.FC = () => {
         link.click();
         document.body.removeChild(link);
         URL.revokeObjectURL(url);
-    }, [generatedStory, titlesAndHashtags]);
+    }, [generatedStory, continuedStories, titlesAndHashtags]);
 
-     const handleCopyStory = useCallback(() => {
-        if (!generatedStory) return;
-        navigator.clipboard.writeText(generatedStory).then(() => {
+     const handleCopyStory = useCallback((content: string) => {
+        if (!content) return;
+        navigator.clipboard.writeText(content).then(() => {
             setIsCopied(true);
             setTimeout(() => setIsCopied(false), 2500);
         }, (err) => {
             setError('Không thể sao chép nội dung: ' + err);
         });
-    }, [generatedStory, setIsCopied, setError]);
+    }, [setIsCopied, setError]);
 
     const handleGenerateCharacterByAI = useCallback(async () => {
-        if (apiKeyStatus !== 'valid') {
-            setError('Vui lòng xác thực API Key của bạn để sử dụng tính năng này.');
-            window.scrollTo(0, 0);
-            return;
-        }
         setError(null);
 
         if (!storyIdea) {
@@ -167,21 +145,17 @@ const App: React.FC = () => {
         setIsLoadingAiCharacter(true);
         setError(null);
         try {
-            const description = await geminiService.generateCharacterDescriptionFromIdea(apiKey, storyIdea, genres, style);
+            // FIX: Removed apiKey from service call.
+            const description = await geminiService.generateCharacterDescriptionFromIdea(storyIdea, genres, style);
             setCharacterDescription(description);
         } catch (e) {
             setError(e instanceof Error ? e.message : String(e));
         } finally {
             setIsLoadingAiCharacter(false);
         }
-    }, [apiKey, apiKeyStatus, storyIdea, genres, style, setCharacterDescription, setIsLoadingAiCharacter, setError]);
+    }, [storyIdea, genres, style, setCharacterDescription, setIsLoadingAiCharacter, setError]);
 
     const handleGenerateProfile = useCallback(async () => {
-        if (apiKeyStatus !== 'valid') {
-            setError('Vui lòng xác thực API Key của bạn để sử dụng tính năng này.');
-            window.scrollTo(0, 0);
-            return;
-        }
         setError(null);
 
         if (!characterDescription) {
@@ -192,21 +166,17 @@ const App: React.FC = () => {
         setError(null);
         setCharacterProfileFeedback(null);
         try {
-            const profile = await geminiService.generateCharacterProfile(apiKey, characterDescription, characterBio);
+            // FIX: Removed apiKey from service call.
+            const profile = await geminiService.generateCharacterProfile(characterDescription, characterBio);
             setCharacterProfile(profile.trim());
         } catch (e) {
             setError(e instanceof Error ? e.message : String(e));
         } finally {
             setIsLoadingProfile(false);
         }
-    }, [apiKey, apiKeyStatus, characterDescription, characterBio, setCharacterProfile, setIsLoadingProfile, setCharacterProfileFeedback, setError]);
+    }, [characterDescription, characterBio, setCharacterProfile, setIsLoadingProfile, setCharacterProfileFeedback, setError]);
     
     const handleGenerateStory = useCallback(async (isRewrite = false) => {
-        if (apiKeyStatus !== 'valid') {
-            setError('Vui lòng xác thực API Key của bạn để sử dụng tính năng này.');
-            window.scrollTo(0, 0);
-            return;
-        }
         setError(null);
 
         if (!storyIdea) {
@@ -224,15 +194,18 @@ const App: React.FC = () => {
         }
         setError(null);
         setAnnotations(null);
+        setContinuedStories([]); // Reset continued stories on new generation
         setTitlesAndHashtags(null);
         setStoryFeedback(null);
         try {
-            const result = await geminiService.generateStory(apiKey, {
+            // FIX: Removed apiKey from service call.
+            const result = await geminiService.generateStory({
                 idea: storyIdea,
                 genre: genres,
                 style,
                 wordCount: parseInt(wordCount, 10),
-                characterProfile
+                characterProfile,
+                characterDescription
             });
             setGeneratedStory(result.story);
             setAnnotations(result.annotations);
@@ -247,14 +220,36 @@ const App: React.FC = () => {
                 setIsLoadingStory(false);
             }
         }
-    }, [apiKey, apiKeyStatus, storyIdea, genres, style, wordCount, characterProfile, setGeneratedStory, setAnnotations, setIsLoadingStory, setIsLoadingRewrite, setTitlesAndHashtags, setStoryFeedback, setError]);
+    }, [storyIdea, genres, style, wordCount, characterProfile, characterDescription, setGeneratedStory, setAnnotations, setIsLoadingStory, setIsLoadingRewrite, setTitlesAndHashtags, setStoryFeedback, setError]);
 
-    const handleRewriteParagraph = useCallback(async () => {
-        if (apiKeyStatus !== 'valid') {
-            setError('Vui lòng xác thực API Key của bạn để sử dụng tính năng này.');
-            window.scrollTo(0, 0);
+    const handleContinueStory = useCallback(async () => {
+        setError(null);
+
+        const fullStoryContext = [generatedStory, ...continuedStories.map(cs => cs.story)].join('\n\n');
+        if (!fullStoryContext) {
+            setError('Chưa có truyện để viết tiếp.');
             return;
         }
+        setIsLoadingContinue(true);
+        try {
+            // FIX: Removed apiKey from service call.
+            const newPart = await geminiService.continueStory(fullStoryContext, {
+                idea: storyIdea,
+                genre: genres,
+                style,
+                wordCount: parseInt(wordCount, 10),
+                characterProfile,
+                characterDescription
+            });
+            setContinuedStories(prev => [...prev, newPart]);
+        } catch (e) {
+            setError(e instanceof Error ? e.message : String(e));
+        } finally {
+            setIsLoadingContinue(false);
+        }
+    }, [generatedStory, continuedStories, storyIdea, genres, style, wordCount, characterProfile, characterDescription, setContinuedStories, setIsLoadingContinue, setError]);
+
+    const handleRewriteParagraph = useCallback(async () => {
         setError(null);
         
         if (!selectedText) {
@@ -268,7 +263,8 @@ const App: React.FC = () => {
         setIsLoadingParagraph(true);
         setError(null);
         try {
-            const rewritten = await geminiService.rewriteParagraph(apiKey, selectedText, generatedStory);
+            // FIX: Removed apiKey from service call.
+            const rewritten = await geminiService.rewriteParagraph(selectedText, generatedStory);
             setGeneratedStory(generatedStory.replace(selectedText, `**${rewritten}**`));
             setSelectedText('');
         } catch (e) {
@@ -276,31 +272,29 @@ const App: React.FC = () => {
         } finally {
             setIsLoadingParagraph(false);
         }
-    }, [apiKey, apiKeyStatus, selectedText, generatedStory, setGeneratedStory, setSelectedText, setIsLoadingParagraph, setError]);
+    }, [selectedText, generatedStory, setGeneratedStory, setSelectedText, setIsLoadingParagraph, setError]);
 
     const handleGenerateTitles = useCallback(async () => {
-        if (apiKeyStatus !== 'valid') {
-            setError('Vui lòng xác thực API Key của bạn để sử dụng tính năng này.');
-            window.scrollTo(0, 0);
-            return;
-        }
         setError(null);
 
-        if (!generatedStory) {
+        const fullStory = [generatedStory, ...continuedStories.map(cs => cs.story)].join('\n\n');
+        if (!fullStory) {
             setError('Vui lòng viết truyện trước khi tạo tiêu đề.');
             return;
         }
         setIsLoadingTitles(true);
         setError(null);
         try {
-            const result = await geminiService.generateTitlesAndHashtags(apiKey, generatedStory);
+            // FIX: Removed apiKey from service call.
+            const result = await geminiService.generateTitlesAndHashtags(fullStory);
             setTitlesAndHashtags(result);
+        // FIX: Corrected catch block syntax from `catch(e) =>` to `catch(e)`.
         } catch (e) {
             setError(e instanceof Error ? e.message : String(e));
         } finally {
             setIsLoadingTitles(false);
         }
-    }, [apiKey, apiKeyStatus, generatedStory, setTitlesAndHashtags, setIsLoadingTitles, setError]);
+    }, [generatedStory, continuedStories, setTitlesAndHashtags, setIsLoadingTitles, setError]);
 
     const handleTextSelection = () => {
         const textarea = storyOutputRef.current;
@@ -317,8 +311,38 @@ const App: React.FC = () => {
     const handleStoryFeedback = (feedback: 'up' | 'down') => {
         setStoryFeedback(prev => (prev === feedback ? null : feedback));
     };
+
+    const handleSelectTemplate = (template: string) => {
+        setStoryIdea(template);
+    };
     
-    const isUiDisabled = apiKeyStatus !== 'valid';
+    const isWritingInProgress = isLoadingStory || isLoadingRewrite || isLoadingContinue || isLoadingParagraph;
+    
+    const renderStoryFooter = (content: string, isLastPart: boolean) => (
+        <div className="flex items-center justify-between mt-2 pt-3 border-t border-gray-700">
+             {content && (
+                <Feedback
+                    currentFeedback={storyFeedback}
+                    onFeedback={handleStoryFeedback}
+                />
+             )}
+            <div className="flex items-center gap-2">
+              {content && (
+                    <button 
+                        onClick={() => handleCopyStory(content)} 
+                        className="text-sm bg-gray-700 hover:bg-gray-600 text-gray-300 font-semibold py-2 px-4 rounded-md transition"
+                    >
+                        {isCopied ? '✅ Đã sao chép!' : 'Sao chép'}
+                    </button>
+                )}
+                {isLastPart && generatedStory && (
+                    <button onClick={handleContinueStory} disabled={isWritingInProgress} className="flex justify-center items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-900 disabled:text-gray-400 text-white font-semibold py-2 px-3 rounded-md transition text-sm">
+                        {isLoadingContinue ? <><Loader /> Đang viết...</> : 'Viết tiếp'}
+                    </button>
+                )}
+            </div>
+         </div>
+    );
 
     return (
         <div className="min-h-screen font-sans p-4 sm:p-6 lg:p-8 transition-colors duration-300">
@@ -331,49 +355,18 @@ const App: React.FC = () => {
             <main className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
                 {/* Left Column: Inputs */}
                 <div className="flex flex-col gap-6">
-                    <Card title="Cấu hình Gemini API Key">
-                         <div className="space-y-3">
-                            <p className="text-sm text-gray-400">
-                                Để sử dụng ứng dụng, bạn cần cung cấp và xác thực API Key. Key sẽ được lưu trên trình duyệt của bạn.
-                            </p>
-                            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2">
-                                <input
-                                    type="password"
-                                    value={apiKey}
-                                    onChange={(e) => {
-                                        setApiKey(e.target.value);
-                                        setApiKeyStatus('idle');
-                                        setApiKeyError(null);
-                                    }}
-                                    placeholder="Dán API Key từ Google AI Studio của bạn vào đây..."
-                                    className="flex-grow w-full p-3 bg-gray-800 border border-gray-700 rounded-md focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition"
-                                />
-                                 <button onClick={handleVerifyApiKey} disabled={apiKeyStatus === 'verifying' || !apiKey} className="w-full sm:w-auto flex justify-center items-center gap-2 bg-purple-600 hover:bg-purple-700 disabled:bg-purple-800 disabled:cursor-not-allowed disabled:text-gray-400 text-white font-bold py-3 px-4 rounded-md transition">
-                                    {apiKeyStatus === 'verifying' && <Loader />}
-                                    {apiKeyStatus === 'valid' ? 'Đã xác thực' : 'Xác thực & Lưu'}
-                                </button>
-                            </div>
-                             {apiKeyStatus === 'valid' && (
-                                <div className="flex items-center gap-2 text-green-400">
-                                    <CheckCircleIcon />
-                                    <span className="text-sm font-medium">Xác thực thành công. Bạn có thể bắt đầu sáng tác!</span>
-                                </div>
-                             )}
-                             {apiKeyStatus === 'invalid' && apiKeyError && (
-                                 <div className="flex items-center gap-2 text-red-400">
-                                     <XCircleIcon />
-                                     <span className="text-sm font-medium">{apiKeyError}</span>
-                                 </div>
-                             )}
-                            <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" className="text-purple-400 hover:underline text-sm inline-block">
-                                Lấy API Key của bạn tại Google AI Studio
-                            </a>
-                        </div>
-                    </Card>
-
-                    <div className={`flex flex-col gap-6 transition-opacity duration-500 ${isUiDisabled ? 'opacity-30 pointer-events-none' : 'opacity-100'}`}>
+                    {/* FIX: Removed API Key configuration card to adhere to guidelines. */}
+                    <div className="flex flex-col gap-6">
                         <Card title="1. Nhập liệu ban đầu">
                             <div className="space-y-4">
+                                <div className="flex justify-end">
+                                     <button
+                                        onClick={() => setIsTemplateModalOpen(true)}
+                                        className="text-sm flex items-center gap-1 text-purple-400 hover:text-purple-300 transition"
+                                    >
+                                        ✨ Dùng mẫu ý tưởng
+                                    </button>
+                                </div>
                                 <textarea
                                     value={storyIdea}
                                     onChange={(e) => setStoryIdea(e.target.value)}
@@ -470,44 +463,31 @@ const App: React.FC = () => {
                 </div>
 
                 {/* Right Column: Outputs */}
-                <div className={`flex flex-col gap-6 transition-opacity duration-500 ${isUiDisabled ? 'opacity-30 pointer-events-none' : 'opacity-100'}`}>
-                    <Card title="Tác phẩm" className="h-full flex flex-col">
-                        <div className="flex items-center gap-4 mb-4 border-b border-gray-700 pb-4">
-                           <button onClick={() => handleGenerateStory(true)} disabled={isLoadingRewrite || !generatedStory} className="flex-1 flex justify-center items-center gap-2 bg-teal-600 hover:bg-teal-700 disabled:bg-teal-900 disabled:text-gray-400 text-white font-semibold py-2 px-3 rounded-md transition text-sm">
-                               {isLoadingRewrite ? <><Loader /> Đang viết lại...</> : 'Viết lại truyện'}
-                           </button>
-                           <button onClick={handleRewriteParagraph} disabled={isLoadingParagraph || !selectedText} className="flex-1 flex justify-center items-center gap-2 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-900 disabled:text-gray-400 text-white font-semibold py-2 px-3 rounded-md transition text-sm">
-                                {isLoadingParagraph ? <><Loader /> Đang xử lý...</> : 'Viết lại đoạn đã chọn'}
-                            </button>
-                        </div>
-                        <textarea
-                            ref={storyOutputRef}
-                            value={generatedStory}
-                            onChange={(e) => setGeneratedStory(e.target.value)}
-                            onMouseUp={handleTextSelection}
-                            placeholder="Câu chuyện của bạn sẽ xuất hiện ở đây..."
-                            className="prose prose-lg prose-invert max-w-none flex-grow bg-transparent p-4 rounded-md min-h-[300px] whitespace-pre-wrap leading-loose overflow-y-auto w-full border-none focus:ring-0 resize-none"
-                        />
-                         <div className="flex items-center justify-between mt-2 pt-3 border-t border-gray-700">
-                             {generatedStory && (
-                                <Feedback
-                                    currentFeedback={storyFeedback}
-                                    onFeedback={handleStoryFeedback}
-                                />
-                             )}
-                              {generatedStory && (
-                                <button 
-                                    onClick={handleCopyStory} 
-                                    className="text-sm bg-gray-700 hover:bg-gray-600 text-gray-300 font-semibold py-2 px-4 rounded-md transition"
-                                >
-                                    {isCopied ? '✅ Đã sao chép!' : 'Sao chép nội dung'}
+                <div className="flex flex-col gap-6">
+                   {generatedStory && (
+                        <Card title="Tác phẩm" className="h-full flex flex-col">
+                            <div className="flex items-center gap-2 mb-4 border-b border-gray-700 pb-4">
+                               <button onClick={() => handleGenerateStory(true)} disabled={isWritingInProgress} className="flex-1 flex justify-center items-center gap-2 bg-teal-600 hover:bg-teal-700 disabled:bg-teal-900 disabled:text-gray-400 text-white font-semibold py-2 px-3 rounded-md transition text-sm">
+                                   {isLoadingRewrite ? <><Loader /> Đang viết lại...</> : 'Viết lại truyện'}
+                               </button>
+                               <button onClick={handleRewriteParagraph} disabled={isWritingInProgress || !selectedText} className="flex-1 flex justify-center items-center gap-2 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-900 disabled:text-gray-400 text-white font-semibold py-2 px-3 rounded-md transition text-sm">
+                                    {isLoadingParagraph ? <><Loader /> Đang xử lý...</> : 'Viết lại đoạn đã chọn'}
                                 </button>
-                            )}
-                         </div>
-                    </Card>
+                            </div>
+                            <textarea
+                                ref={storyOutputRef}
+                                value={generatedStory}
+                                onChange={(e) => setGeneratedStory(e.target.value)}
+                                onMouseUp={handleTextSelection}
+                                placeholder="Câu chuyện của bạn sẽ xuất hiện ở đây..."
+                                className="prose prose-lg prose-invert max-w-none flex-grow bg-transparent p-4 rounded-md min-h-[300px] whitespace-pre-wrap leading-loose overflow-y-auto w-full border-none focus:ring-0 resize-none"
+                            />
+                            {renderStoryFooter(generatedStory, continuedStories.length === 0)}
+                        </Card>
+                   )}
 
                     {annotations && (
-                        <Card title="Chú thích">
+                        <Card title="Chú thích (Phần chính)">
                             <div>
                                 <h4 className="font-semibold text-purple-400 mb-2">Nhân vật phụ</h4>
                                 <ul className="list-disc list-inside space-y-2 text-sm">
@@ -526,6 +506,44 @@ const App: React.FC = () => {
                             </div>
                         </Card>
                     )}
+
+                    {continuedStories.map((part, index) => (
+                        <React.Fragment key={index}>
+                            <Card title={`Phần viết tiếp ${index + 1}`} className="flex flex-col">
+                                <textarea
+                                    readOnly
+                                    value={part.story}
+                                    className="prose prose-lg prose-invert max-w-none flex-grow bg-transparent p-4 rounded-md min-h-[200px] max-h-[400px] whitespace-pre-wrap leading-loose overflow-y-auto w-full border-none focus:ring-0 resize-none"
+                                />
+                                {renderStoryFooter(part.story, index === continuedStories.length - 1)}
+                            </Card>
+                             {part.annotations && (part.annotations.sideCharacters.length > 0 || part.annotations.terms.length > 0) && (
+                                <Card title={`Chú thích (Phần ${index + 2})`}>
+                                    {part.annotations.sideCharacters.length > 0 && (
+                                        <div>
+                                            <h4 className="font-semibold text-purple-400 mb-2">Nhân vật phụ</h4>
+                                            <ul className="list-disc list-inside space-y-2 text-sm">
+                                                {part.annotations.sideCharacters.map((char, charIndex) => (
+                                                    <li key={charIndex}><strong className="text-gray-200">{char.name}:</strong> <span className="text-gray-400">{char.role}</span></li>
+                                                ))}
+                                            </ul>
+                                        </div>
+                                    )}
+                                    {part.annotations.terms.length > 0 && (
+                                        <div className="mt-4">
+                                            <h4 className="font-semibold text-purple-400 mb-2">Thuật ngữ & Điểm đặc biệt</h4>
+                                            <ul className="list-disc list-inside space-y-2 text-sm">
+                                                {part.annotations.terms.map((term, termIndex) => (
+                                                    <li key={termIndex}><strong className="text-gray-200">{term.term}:</strong> <span className="text-gray-400">{term.explanation}</span></li>
+                                                ))}
+                                            </ul>
+                                        </div>
+                                    )}
+                                </Card>
+                            )}
+                        </React.Fragment>
+                    ))}
+
 
                     <Card title="Mở rộng">
                         <div className="flex gap-4">
@@ -566,6 +584,11 @@ const App: React.FC = () => {
                     <span>Liên hệ với CLUMSY</span>
                 </a>
              </footer>
+             <TemplateModal
+                isOpen={isTemplateModalOpen}
+                onClose={() => setIsTemplateModalOpen(false)}
+                onSelectTemplate={handleSelectTemplate}
+            />
         </div>
     );
 };

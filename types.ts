@@ -26,6 +26,7 @@ export interface StoryGenerationParams {
     style: string;
     wordCount: number;
     characterProfile: string;
+    characterDescription: string;
 }
 
 export interface StoryGenerationResult {
